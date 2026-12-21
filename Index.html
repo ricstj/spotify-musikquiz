@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="sv">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Spotify Musikquiz (Web Playback SDK)</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; background: #121212; color: #fff; }
+    .card { background: #1e1e1e; border-radius: 12px; padding: 1.5rem; margin-top: 1rem; }
+    button, select, input { padding: 0.6rem 0.9rem; border-radius: 8px; border: 1px solid #333; background: #2a2a2a; color: #fff; }
+    button { background: #1db954; color: #000; font-weight: 700; border: none; cursor: pointer; }
+    button.secondary { background: #333; color: #fff; border: 1px solid #4a4a4a; }
+    .options { display: grid; gap: 0.6rem; margin-top: 1rem; }
+    .option { text-align: left; background: #282828; color: #fff; border: 1px solid #3a3a3a; }
+    .row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; }
+    img.cover { width: 160px; height: 160px; border-radius: 8px; object-fit: cover; margin-top: 0.75rem; }
+    .muted { color: #b3b3b3; font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <h1>Spotify Musikquiz</h1>
+  <p class="muted">Kräver Spotify Premium för ljuduppspelning via Web Playback SDK.</p>
+
+  <div class="card" id="auth-card">
+    <p>Logga in med Spotify för att ladda spellistor och starta spelaren.</p>
+    <button id="login-btn">Logga in med Spotify</button>
+  </div>
+
+  <div class="card" id="setup-card" style="display:none;">
+    <div class="row">
+      <label>
+        Spellista:
+        <select id="playlist-select"></select>
+      </label>
+      <label>
+        Stil / nyckelord:
+        <input id="style-filter" type="text" placeholder="t.ex. synth, 90-tal, rock" />
+      </label>
+      <label>
+        Starttid (sek):
+        <input id="start-sec" type="number" value="30" min="0" max="180" style="width:80px;" />
+      </label>
+      <button id="start-btn">Starta quiz</button>
+    </div>
+    <p class="muted" id="player-status">Initierar spelare...</p>
+  </div>
+
+  <div class="card" id="quiz-card" style="display:none;">
+    <div id="status"></div>
+    <h2 id="question-text"></h2>
+    <div class="row">
+      <button id="play-btn" class="secondary">Spela låt</button>
+      <button id="pause-btn" class="secondary">Pausa</button>
+    </div>
+    <img id="cover-img" class="cover" alt="Albumomslag" style="display:none;" />
+    <div class="options" id="options"></div>
+    <p id="feedback"></p>
+    <button id="next-btn" style="display:none;">Nästa fråga</button>
+  </div>
+
+  <script src="https://sdk.scdn.co/spotify-player.js"></script>
+  <script>
+    const CLIENT_ID = "DIN_SPOTIFY_CLIENT_ID";
+    const REDIRECT_URI = window.location.origin + window.location.pathname;
+    const SCOPES = [
+      "streaming",
+      "user-read-email",
+      "user-read-private",
+      "playlist-read-private",
+      "user-library-read",
+      "user-modify-playback-state",
+      "user-read-playback-state"
+    ].join(" ");
+
+    let accessToken = null;
+    let deviceId = null;
+    let sdkPlayer = null;
+    let pool = [];
+    let current = null;
+    let score = 0;
+    let round = 0;
+    const TOTAL_ROUNDS = 10;
+
+    function base64UrlEncode(arrayBuffer) {
+      return btoa(String.fromCharCode(...new Uint8Array(arrayBuffer)))
+        .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    }
+
+    async function createPkcePair() {
+      const verifier = base64UrlEncode(crypto.getRandomValues(new Uint8Array(32)));
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+      return { verifier, challenge: base64UrlEncode(digest) };
+    }
+
+    document.getElementById("login-btn").addEventListener("click", async () => {
+      const { verifier, challenge } = await createPkcePair();
+      sessionStorage.setItem("pkce_verifier", verifier);
+      const params = new URLSearchParams({
+        client_id: CLIENT_ID,
+        response_type: "code",
+        redirect_uri: REDIRECT_URI,
+        scope: SCOPES,
+        code_challenge_method: "S256",
+        code_challenge: challenge
+      });
+      window.location.href = "https://accounts.spotify.com/authorize?" + params.toString();
+    });
+
+    async function exchangeCodeForToken(code) {
+      const verifier = sessionStorage.getItem("pkce_verifier");
+      const res = await fetch("https://accounts.spotify.com/api/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          client_id: CLIENT_ID,
+          grant_type: "authorization_code",
+          code,
+          redirect_uri: REDIRECT_URI,
+          code_verifier: verifier
+        })
+      });
+      const data = await res.json();
+      accessToken = data.access_token;
+      history.replaceState({}, document.title, REDIRECT_URI);
+    }
+
+    async function api(path, options = {}) {
+      const res = await fetch("https://api.spotify.com/v1" + path, {
+        ...options,
+        headers: {
+          Authorization: "Bearer " + accessToken,
+          ...(options.headers || {})
+        }
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(`Spotify API-fel (${res.status}): ${text}`);
+      }
+      if (res.status === 204) return null;
+      return res.json();
+    }
+
+    window.onSpotifyWebPlaybackSDKReady = () => {
+      if (!accessToken) return;
+      sdkPlayer = new Spotify.Player({
+        name: "Spotify Musikquiz",
+        getOAuthToken: cb => cb(accessToken),
+        volume: 0.6
+      });
+
+      sdkPlayer.addListener("ready", ({ device_id }) => {
+        deviceId = device_id;
+        document.getElementById("player-status").textContent = "Spelare redo (enhet ansluten).";
+      });
+
+      sdkPlayer.addListener("not_ready", () => {
+        document.getElementById("player-status").textContent = "Spelaren tappade anslutningen.";
+      });
+
+      sdkPlayer.addListener("initialization_error", ({ message }) => setPlayerError(message));
+      sdkPlayer.addListener("authentication_error", ({ message }) => setPlayerError(message));
+      sdkPlayer.addListener("account_error", ({ message }) =>
+        setPlayerError("Kräver Spotify Premium: " + message)
+      );
+
+      sdkPlayer.connect();
+    };
+
+    function setPlayerError(msg) {
+      document.getElementById("player-status").textContent = "Spelarfel: " + msg;
+    }
+
+    async function playTrack(track) {
+      if (!deviceId) {
+        alert("Spelaren är inte redo ännu – vänta ett ögonblick eller klicka Spela igen.");
+        return;
+      }
+      const startSec = Math.max(0, Number(document.getElementById("start-sec").value) || 0);
+      const durationMs = track.duration_ms || 0;
+      const positionMs = durationMs > startSec * 1000 + 5000 ? startSec * 1000 : 0;
+
+      await api(`/me/player/play?device_id=${encodeURIComponent(deviceId)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          uris: [track.uri],
+          position_ms: positionMs
+        })
+      });
+    }
+
+    async function pauseTrack() {
+      if (sdkPlayer) {
+        await sdkPlayer.pause().catch(() => {});
+      }
+    }
+
+    async function initAfterLogin() {
+      document.getElementById("auth-card").style.display = "none";
+      document.getElementById("setup-card").style.display = "block";
+
+      if (window.Spotify && !sdkPlayer) {
+        window.onSpotifyWebPlaybackSDKReady();
+      }
+
+      const playlists = await api("/me/playlists?limit=50");
+      const select = document.getElementById("playlist-select");
+      select.innerHTML = `<option value="saved">Sparade låtar (Liked Songs)</option>`;
+      for (const pl of playlists.items || []) {
+        const opt = document.createElement("option");
+        opt.value = pl.id;
+        opt.textContent = pl.name;
+        select.appendChild(opt);
+      }
+    }
+
+    async function loadTracks(sourceId) {
+      const endpoint = sourceId === "saved"
+        ? "/me/tracks?limit=50"
+        : `/playlists/${sourceId}/tracks?limit=100`;
+      const data = await api(endpoint);
+      return (data.items || [])
+        .map(item => item.track)
+        .filter(t => t && t.uri && t.name && t.artists?.length && !t.is_local);
+    }
+
+    function shuffle(arr) {
+      const copy = [...arr];
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+      }
+      return copy;
+    }
+
+    async function renderQuestion() {
+      await pauseTrack();
+      round++;
+
+      if (round > TOTAL_ROUNDS || pool.length < 4) {
+        document.getElementById("question-text").textContent = `Klart! Du fick ${score} av ${round - 1} rätt.`;
+        document.getElementById("options").innerHTML = "";
+        document.getElementById("cover-img").style.display = "none";
+        document.getElementById("play-btn").style.display = "none";
+        document.getElementById("pause-btn").style.display = "none";
+        document.getElementById("next-btn").style.display = "none";
+        return;
+      }
+
+      const candidates = shuffle(pool).slice(0, 4);
+      current = candidates[0];
+      const options = shuffle(candidates);
+
+      document.getElementById("status").textContent = `Fråga ${round} / ${TOTAL_ROUNDS} · Poäng: ${score}`;
+      document.getElementById("question-text").textContent = "Lyssna på låten – vilken artist har gjort den?";
+
+      const img = document.getElementById("cover-img");
+      img.style.display = "none";
+      img.src = current.album?.images?.[0]?.url || "";
+
+      document.getElementById("feedback").textContent = "";
+      document.getElementById("next-btn").style.display = "none";
+      document.getElementById("play-btn").style.display = "inline-block";
+      document.getElementById("pause-btn").style.display = "inline-block";
+
+      const optsEl = document.getElementById("options");
+      optsEl.innerHTML = "";
+      options.forEach(track => {
+        const btn = document.createElement("button");
+        btn.className = "option";
+        btn.textContent = track.artists.map(a => a.name).join(", ");
+        btn.onclick = () => {
+          const isCorrect = track.id === current.id;
+          if (isCorrect) score++;
+          document.getElementById("feedback").textContent = isCorrect
+            ? `Rätt! Låten är "${current.name}".`
+            : `Fel – rätt svar är ${current.artists.map(a => a.name).join(", ")} ("${current.name}").`;
+          if (img.src) img.style.display = "block";
+          document.getElementById("next-btn").style.display = "inline-block";
+          optsEl.querySelectorAll("button").forEach(b => (b.disabled = true));
+        };
+        optsEl.appendChild(btn);
+      });
+
+      try {
+        await playTrack(current);
+      } catch (err) {
+        document.getElementById("feedback").textContent = "Kunde inte autostartas (prova Spela låt): " + err.message;
+      }
+    }
+
+    document.getElementById("play-btn").addEventListener("click", () => {
+      if (current) playTrack(current).catch(err => alert(err.message));
+    });
+    document.getElementById("pause-btn").addEventListener("click", pauseTrack);
+
+    document.getElementById("start-btn").addEventListener("click", async () => {
+      const sourceId = document.getElementById("playlist-select").value;
+      const filterText = document.getElementById("style-filter").value.trim().toLowerCase();
+      let tracks = await loadTracks(sourceId);
+
+      if (filterText) {
+        const filtered = tracks.filter(t =>
+          t.name.toLowerCase().includes(filterText) ||
+          t.album?.name?.toLowerCase().includes(filterText) ||
+          t.artists.some(a => a.name.toLowerCase().includes(filterText))
+        );
+        if (filtered.length >= 4) tracks = filtered;
+      }
+
+      pool = tracks;
+      score = 0;
+      round = 0;
+      document.getElementById("quiz-card").style.display = "block";
+      await renderQuestion();
+    });
+
+    document.getElementById("next-btn").addEventListener("click", renderQuestion);
+
+    (async () => {
+      const code = new URLSearchParams(window.location.search).get("code");
+      if (code) {
+        await exchangeCodeForToken(code);
+        await initAfterLogin();
+      }
+    })();
+  </script>
+</body>
+</html>
