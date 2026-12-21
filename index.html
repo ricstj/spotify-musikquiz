@@ -96,6 +96,7 @@
     let sdkPlayer = null;
     let pool = [];
     let usedTrackIds = new Set();
+    let recentArtists = [];
     let current = null;
     let score = 0;
     let round = 0;
@@ -250,45 +251,72 @@
       }
     }
 
-    async function loadTracksFromSearch(styleText, decade) {
-      const parts = [];
-      if (styleText) parts.push(styleText);
-      if (decade) parts.push(`year:${decade}`);
-      const q = parts.join(" ").trim() || "pop";
-
-      const offsets = [
-        0,
-        10,
-        Math.floor(Math.random() * 40),
-        Math.floor(Math.random() * 60)
+    function buildSearchQueries(styleText, decade) {
+      const base = (styleText || "pop").trim();
+      const yearPart = decade ? ` year:${decade}` : "";
+      const variants = [
+        `${base}${yearPart}`,
+        `${base} classics${yearPart}`,
+        `${base} hits${yearPart}`,
+        `${base} acoustic${yearPart}`
       ];
+      return [...new Set(variants.map(q => q.trim()))];
+    }
 
+    async function loadTracksFromSearch(styleText, decade) {
+      const queries = buildSearchQueries(styleText, decade);
       const seen = new Map();
-      for (const offset of offsets) {
-        const params = new URLSearchParams({
-          type: "track",
-          q,
-          limit: "10",
-          offset: String(offset)
-        });
-        const data = await api("/search?" + params.toString());
-        for (const t of data.tracks?.items || []) {
-          if (t && t.id && t.uri && t.name && Array.isArray(t.artists) && t.artists.length && !t.is_local) {
-            seen.set(t.id, t);
+
+      for (const q of queries) {
+        const offsets = [
+          Math.floor(Math.random() * 120),
+          Math.floor(Math.random() * 250),
+          Math.floor(Math.random() * 400)
+        ];
+
+        for (const offset of offsets) {
+          const params = new URLSearchParams({
+            type: "track",
+            q,
+            limit: "10",
+            offset: String(offset)
+          });
+          try {
+            const data = await api("/search?" + params.toString());
+            for (const t of data.tracks?.items || []) {
+              if (t && t.id && t.uri && t.name && Array.isArray(t.artists) && t.artists.length && !t.is_local) {
+                seen.set(t.id, t);
+              }
+            }
+          } catch (_) {
+            // Om en hög offset ger 400/404 fortsätter vi med nästa variant
           }
+          const uniqueArtists = new Set(Array.from(seen.values()).map(t => artistLabel(t).toLowerCase()));
+          if (seen.size >= 80 && uniqueArtists.size >= 30) break;
         }
-        const uniqueArtists = new Set(Array.from(seen.values()).map(artistLabel));
-        if (seen.size >= 25 && uniqueArtists.size >= 8) break;
+        const uniqueArtists = new Set(Array.from(seen.values()).map(t => artistLabel(t).toLowerCase()));
+        if (seen.size >= 80 && uniqueArtists.size >= 30) break;
       }
 
       return Array.from(seen.values());
     }
 
     async function loadSavedTracks(styleText, decade) {
-      const data = await api("/me/tracks?limit=20");
-      let tracks = (data.items || [])
-        .map(item => item.track || item.item)
-        .filter(t => t && t.uri && t.name && Array.isArray(t.artists) && t.artists.length && !t.is_local);
+      const seen = new Map();
+      for (const offset of [0, 20, 40, 60, 80]) {
+        const data = await api(`/me/tracks?limit=20&offset=${offset}`);
+        const items = data.items || [];
+        if (!items.length) break;
+        for (const item of items) {
+          const t = item.track || item.item;
+          if (t && t.id && t.uri && t.name && Array.isArray(t.artists) && t.artists.length && !t.is_local) {
+            seen.set(t.id, t);
+          }
+        }
+        if (items.length < 20) break;
+      }
+
+      let tracks = Array.from(seen.values());
 
       if (decade) {
         const [startStr, endStr] = decade.split("-");
@@ -327,27 +355,34 @@
     }
 
     function buildQuestionChoices(tracks) {
+      const cooldownSet = new Set(recentArtists);
       const unused = tracks.filter(t => !usedTrackIds.has(t.id));
-      const basePool = unused.length > 0 ? unused : tracks;
+      const freshArtists = unused.filter(t => !cooldownSet.has(artistLabel(t).toLowerCase()));
+      const basePool = freshArtists.length > 0 ? freshArtists : (unused.length > 0 ? unused : tracks);
       const correct = shuffle(basePool)[0];
 
       const usedLabels = new Set([artistLabel(correct).toLowerCase()]);
       const distractors = [];
 
+      // Först: försök välja distraktorer som inte varit med nyligen
       for (const candidate of shuffle(tracks)) {
         const label = artistLabel(candidate);
         if (!label) continue;
         const key = label.toLowerCase();
-        if (usedLabels.has(key)) continue;
+        if (usedLabels.has(key) || cooldownSet.has(key)) continue;
         usedLabels.add(key);
         distractors.push(candidate);
         if (distractors.length === 3) break;
       }
 
+      // Fallback om poolen är liten
       if (distractors.length < 3) {
         for (const candidate of shuffle(tracks)) {
-          if (candidate.id === correct.id) continue;
-          if (distractors.some(d => d.id === candidate.id)) continue;
+          const label = artistLabel(candidate);
+          if (!label) continue;
+          const key = label.toLowerCase();
+          if (usedLabels.has(key)) continue;
+          usedLabels.add(key);
           distractors.push(candidate);
           if (distractors.length === 3) break;
         }
@@ -377,7 +412,10 @@
       current = correct;
       usedTrackIds.add(correct.id);
 
-      const distinctCount = new Set(options.map(t => artistLabel(t).toLowerCase())).size;
+      const roundArtists = options.map(t => artistLabel(t).toLowerCase()).filter(Boolean);
+      recentArtists = [...recentArtists, ...roundArtists].slice(-18);
+
+      const distinctCount = new Set(roundArtists).size;
       document.getElementById("status").textContent = `Fråga ${round} / ${TOTAL_ROUNDS} · Poäng: ${score}`;
       document.getElementById("question-text").textContent = "Lyssna på låten – vilken artist har gjort den?";
 
@@ -452,6 +490,7 @@
 
         pool = tracks;
         usedTrackIds = new Set();
+        recentArtists = [];
         score = 0;
         round = 0;
         const uniqueArtists = new Set(pool.map(t => artistLabel(t).toLowerCase())).size;
