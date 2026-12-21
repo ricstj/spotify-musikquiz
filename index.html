@@ -138,4 +138,308 @@
       }
     });
 
-    async function exchangeCodeForToken
+    async function exchangeCodeForToken(code) {
+      const verifier = sessionStorage.getItem("pkce_verifier");
+      const res = await fetch("https://accounts.spotify.com/api/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          client_id: CLIENT_ID,
+          grant_type: "authorization_code",
+          code,
+          redirect_uri: REDIRECT_URI,
+          code_verifier: verifier
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.access_token) {
+        throw new Error(data.error_description || data.error || "Token-byte misslyckades");
+      }
+      accessToken = data.access_token;
+      history.replaceState({}, document.title, REDIRECT_URI);
+    }
+
+    async function api(path, options = {}) {
+      const res = await fetch("https://api.spotify.com/v1" + path, {
+        ...options,
+        headers: {
+          Authorization: "Bearer " + accessToken,
+          ...(options.headers || {})
+        }
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(`Spotify API-fel (${res.status}): ${text}`);
+      }
+      if (res.status === 204) return null;
+      return res.json();
+    }
+
+    window.onSpotifyWebPlaybackSDKReady = () => {
+      if (!accessToken) return;
+      try {
+        sdkPlayer = new Spotify.Player({
+          name: "Spotify Musikquiz",
+          getOAuthToken: cb => cb(accessToken),
+          volume: 0.6
+        });
+
+        sdkPlayer.addListener("ready", ({ device_id }) => {
+          deviceId = device_id;
+          document.getElementById("player-status").textContent = "Spelare redo (enhet ansluten).";
+        });
+
+        sdkPlayer.addListener("not_ready", () => {
+          document.getElementById("player-status").textContent = "Spelaren tappade anslutningen.";
+        });
+
+        sdkPlayer.addListener("initialization_error", ({ message }) => setPlayerError(message));
+        sdkPlayer.addListener("authentication_error", ({ message }) => setPlayerError(message));
+        sdkPlayer.addListener("account_error", ({ message }) =>
+          setPlayerError("Kräver Spotify Premium: " + message)
+        );
+
+        sdkPlayer.connect();
+      } catch (err) {
+        setPlayerError(err.message);
+      }
+    };
+
+    function setPlayerError(msg) {
+      document.getElementById("player-status").textContent = "Spelarfel: " + msg;
+    }
+
+    async function playTrack(track) {
+      if (!deviceId) {
+        throw new Error("Spelaren är inte redo ännu – vänta ett ögonblick och klicka Spela låt.");
+      }
+      const startSec = Math.max(0, Number(document.getElementById("start-sec").value) || 0);
+      const durationMs = track.duration_ms || 0;
+      const positionMs = durationMs > startSec * 1000 + 5000 ? startSec * 1000 : 0;
+
+      await api(`/me/player/play?device_id=${encodeURIComponent(deviceId)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          uris: [track.uri],
+          position_ms: positionMs
+        })
+      });
+    }
+
+    async function pauseTrack() {
+      if (sdkPlayer) {
+        try {
+          await sdkPlayer.pause();
+        } catch (_) {}
+      }
+    }
+
+    async function initAfterLogin() {
+      document.getElementById("auth-card").style.display = "none";
+      document.getElementById("setup-card").style.display = "block";
+      setSetupError("");
+
+      if (window.Spotify && !sdkPlayer) {
+        window.onSpotifyWebPlaybackSDKReady();
+      }
+    }
+
+    async function loadTracksFromSearch(styleText, decade) {
+      const parts = [];
+      if (styleText) parts.push(styleText);
+      if (decade) parts.push(`year:${decade}`);
+      const q = parts.join(" ").trim() || "pop";
+
+      const randomOffset = Math.floor(Math.random() * 200);
+      const params = new URLSearchParams({
+        type: "track",
+        q,
+        limit: "50",
+        offset: String(randomOffset)
+      });
+
+      let data = await api("/search?" + params.toString());
+      let items = data.tracks?.items || [];
+
+      if (items.length < 4 && randomOffset > 0) {
+        params.set("offset", "0");
+        data = await api("/search?" + params.toString());
+        items = data.tracks?.items || [];
+      }
+
+      return items.filter(t => t && t.uri && t.name && Array.isArray(t.artists) && t.artists.length && !t.is_local);
+    }
+
+    async function loadSavedTracks(styleText, decade) {
+      const data = await api("/me/tracks?limit=50");
+      let tracks = (data.items || [])
+        .map(item => item.track || item.item)
+        .filter(t => t && t.uri && t.name && Array.isArray(t.artists) && t.artists.length && !t.is_local);
+
+      if (decade) {
+        const [startStr, endStr] = decade.split("-");
+        const startYear = Number(startStr);
+        const endYear = Number(endStr);
+        tracks = tracks.filter(t => {
+          const year = Number((t.album?.release_date || "").slice(0, 4));
+          return year >= startYear && year <= endYear;
+        });
+      }
+
+      if (styleText) {
+        const needle = styleText.toLowerCase();
+        const filtered = tracks.filter(t =>
+          t.name.toLowerCase().includes(needle) ||
+          t.album?.name?.toLowerCase().includes(needle) ||
+          t.artists.some(a => a.name.toLowerCase().includes(needle))
+        );
+        if (filtered.length >= 4) {
+          tracks = filtered;
+        } else {
+          setSetupError(`Hittade bara ${filtered.length} träffar för "${styleText}" i sparade låtar – använder alla ${tracks.length} matchande.`);
+        }
+      }
+
+      return tracks;
+    }
+
+    function shuffle(arr) {
+      const copy = [...arr];
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+      }
+      return copy;
+    }
+
+    async function renderQuestion() {
+      await pauseTrack();
+      round++;
+
+      if (round > TOTAL_ROUNDS || pool.length < 4) {
+        document.getElementById("question-text").textContent = `Klart! Du fick ${score} av ${Math.max(0, round - 1)} rätt.`;
+        document.getElementById("options").innerHTML = "";
+        document.getElementById("cover-img").style.display = "none";
+        document.getElementById("play-btn").style.display = "none";
+        document.getElementById("pause-btn").style.display = "none";
+        document.getElementById("next-btn").style.display = "none";
+        return;
+      }
+
+      const candidates = shuffle(pool).slice(0, 4);
+      current = candidates[0];
+      const options = shuffle(candidates);
+
+      document.getElementById("status").textContent = `Fråga ${round} / ${TOTAL_ROUNDS} · Poäng: ${score}`;
+      document.getElementById("question-text").textContent = "Lyssna på låten – vilken artist har gjort den?";
+
+      const img = document.getElementById("cover-img");
+      img.style.display = "none";
+      img.src = current.album?.images?.[0]?.url || "";
+
+      document.getElementById("feedback").textContent = "";
+      document.getElementById("next-btn").style.display = "none";
+      document.getElementById("play-btn").style.display = "inline-block";
+      document.getElementById("pause-btn").style.display = "inline-block";
+
+      const optsEl = document.getElementById("options");
+      optsEl.innerHTML = "";
+      options.forEach(track => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "option";
+        btn.textContent = track.artists.map(a => a.name).join(", ");
+        btn.onclick = () => {
+          const isCorrect = track.id === current.id;
+          if (isCorrect) score++;
+          document.getElementById("feedback").textContent = isCorrect
+            ? `Rätt! Låten är "${current.name}".`
+            : `Fel – rätt svar är ${current.artists.map(a => a.name).join(", ")} ("${current.name}").`;
+          if (img.src) img.style.display = "block";
+          document.getElementById("next-btn").style.display = "inline-block";
+          optsEl.querySelectorAll("button").forEach(b => (b.disabled = true));
+        };
+        optsEl.appendChild(btn);
+      });
+
+      try {
+        await playTrack(current);
+      } catch (err) {
+        document.getElementById("feedback").textContent = "Kunde inte autostartas (prova Spela låt): " + err.message;
+      }
+    }
+
+    document.getElementById("play-btn").addEventListener("click", async () => {
+      try {
+        if (current) await playTrack(current);
+      } catch (err) {
+        document.getElementById("feedback").textContent = "Uppspelningsfel: " + err.message;
+      }
+    });
+
+    document.getElementById("pause-btn").addEventListener("click", pauseTrack);
+
+    document.getElementById("start-btn").addEventListener("click", async () => {
+      const startBtn = document.getElementById("start-btn");
+      const statusEl = document.getElementById("player-status");
+      setSetupError("");
+      startBtn.disabled = true;
+
+      try {
+        statusEl.textContent = "Hämtar låtar...";
+        const source = document.getElementById("source-select").value;
+        const styleText = document.getElementById("style-filter").value.trim();
+        const decade = document.getElementById("decade-select").value;
+
+        const tracks = source === "saved"
+          ? await loadSavedTracks(styleText, decade)
+          : await loadTracksFromSearch(styleText, decade);
+
+        if (tracks.length < 4) {
+          throw new Error(`Hittade bara ${tracks.length} spelbara låtar (behöver minst 4). Prova ett bredare sökord.`);
+        }
+
+        pool = tracks;
+        score = 0;
+        round = 0;
+        statusEl.textContent = `Redo med ${pool.length} låtar.`;
+        document.getElementById("quiz-card").style.display = "block";
+        await renderQuestion();
+      } catch (err) {
+        statusEl.textContent = "Kunde inte starta quiz.";
+        setSetupError(err.message);
+      } finally {
+        startBtn.disabled = false;
+      }
+    });
+
+    document.getElementById("next-btn").addEventListener("click", async () => {
+      try {
+        await renderQuestion();
+      } catch (err) {
+        document.getElementById("feedback").textContent = "Fel vid nästa fråga: " + err.message;
+      }
+    });
+
+    (async () => {
+      const params = new URLSearchParams(window.location.search);
+      const authErr = params.get("error");
+      if (authErr) {
+        setAuthError("Spotify nekade inloggning: " + authErr);
+        return;
+      }
+      const code = params.get("code");
+      if (code) {
+        try {
+          await exchangeCodeForToken(code);
+          await initAfterLogin();
+        } catch (err) {
+          document.getElementById("auth-card").style.display = "block";
+          setAuthError("Inloggningsfel: " + err.message);
+        }
+      }
+    })();
+  </script>
+</body>
+</html>
