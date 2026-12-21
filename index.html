@@ -80,7 +80,7 @@
 
   <script src="https://sdk.scdn.co/spotify-player.js"></script>
   <script>
-    const CLIENT_ID = "a57163006b884566907f69d2674212e8";
+    const CLIENT_ID = "DIN_SPOTIFY_CLIENT_ID";
     const REDIRECT_URI = window.location.origin + window.location.pathname;
     const SCOPES = [
       "streaming",
@@ -251,28 +251,34 @@
       if (decade) parts.push(`year:${decade}`);
       const q = parts.join(" ").trim() || "pop";
 
-      const randomOffset = Math.floor(Math.random() * 200);
-      const params = new URLSearchParams({
-        type: "track",
-        q,
-        limit: "50",
-        offset: String(randomOffset)
-      });
+      const offsets = [
+        Math.floor(Math.random() * 40),
+        Math.floor(Math.random() * 40),
+        0
+      ];
 
-      let data = await api("/search?" + params.toString());
-      let items = data.tracks?.items || [];
-
-      if (items.length < 4 && randomOffset > 0) {
-        params.set("offset", "0");
-        data = await api("/search?" + params.toString());
-        items = data.tracks?.items || [];
+      const seen = new Map();
+      for (const offset of offsets) {
+        const params = new URLSearchParams({
+          type: "track",
+          q,
+          limit: "10",
+          offset: String(offset)
+        });
+        const data = await api("/search?" + params.toString());
+        for (const t of data.tracks?.items || []) {
+          if (t && t.id && t.uri && t.name && Array.isArray(t.artists) && t.artists.length && !t.is_local) {
+            seen.set(t.id, t);
+          }
+        }
+        if (seen.size >= 12) break;
       }
 
-      return items.filter(t => t && t.uri && t.name && Array.isArray(t.artists) && t.artists.length && !t.is_local);
+      return Array.from(seen.values());
     }
 
     async function loadSavedTracks(styleText, decade) {
-      const data = await api("/me/tracks?limit=50");
+      const data = await api("/me/tracks?limit=20");
       let tracks = (data.items || [])
         .map(item => item.track || item.item)
         .filter(t => t && t.uri && t.name && Array.isArray(t.artists) && t.artists.length && !t.is_local);
