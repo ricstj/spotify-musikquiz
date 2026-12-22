@@ -6,20 +6,24 @@
   <title>Spotify Musikquiz (Spelledarläge)</title>
   <style>
     * { box-sizing: border-box; }
-    body { font-family: system-ui, sans-serif; max-width: 780px; margin: 2rem auto; padding: 0 1rem; background: #121212; color: #fff; }
+    body { font-family: system-ui, sans-serif; max-width: 820px; margin: 2rem auto; padding: 0 1rem; background: #121212; color: #fff; }
     .card { background: #1e1e1e; border-radius: 12px; padding: 1.5rem; margin-top: 1rem; }
     button, select, input { padding: 0.6rem 0.9rem; border-radius: 8px; border: 1px solid #333; background: #2a2a2a; color: #fff; max-width: 100%; }
     label { display: flex; flex-direction: column; gap: 0.35rem; max-width: 100%; }
     button { background: #1db954; color: #000; font-weight: 700; border: none; cursor: pointer; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
     button.secondary { background: #333; color: #fff; border: 1px solid #4a4a4a; }
     button.warn { background: #f59e0b; color: #000; }
+    button.active-level { outline: 2px solid #1db954; background: #193b26; color: #fff; }
     .options { display: grid; gap: 0.6rem; margin-top: 1rem; }
     .option { text-align: left; background: #282828; color: #fff; border: 1px solid #3a3a3a; }
     .row { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-end; }
+    .player-names { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.6rem; margin-top: 0.9rem; }
     .host-box { margin-top: 1rem; padding: 0.9rem 1rem; border-radius: 10px; background: #252216; border: 1px solid #6b591d; }
     .scoreboard { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
     .pill { background: #2a2a2a; border: 1px solid #3f3f3f; padding: 0.35rem 0.7rem; border-radius: 999px; font-size: 0.88rem; }
     .pill.active { border-color: #1db954; color: #1db954; font-weight: 700; }
+    .banner { margin-top: 1rem; padding: 1rem; border-radius: 10px; background: #153521; border: 1px solid #1db954; }
     img.cover { width: 160px; height: 160px; border-radius: 8px; object-fit: cover; margin-top: 0.75rem; }
     .muted { color: #b3b3b3; font-size: 0.9rem; }
     .error { color: #ff6b6b; font-size: 0.92rem; white-space: pre-wrap; word-break: break-word; }
@@ -43,7 +47,21 @@
   </div>
 
   <div class="card" id="setup-card" style="display:none;">
+    <h2>Omgångsinställningar (spelledare)</h2>
     <div class="row">
+      <label>
+        Antal spelare (1–10)
+        <select id="player-count-select"></select>
+      </label>
+      <label>
+        Vinstgräns (poäng)
+        <select id="win-target-select">
+          <option value="10">10 p (Snabb)</option>
+          <option value="15" selected>15 p (Standard)</option>
+          <option value="20">20 p (Partyläge)</option>
+          <option value="25">25 p (Maraton)</option>
+        </select>
+      </label>
       <label>
         Källa
         <select id="source-select">
@@ -52,11 +70,11 @@
         </select>
       </label>
       <label>
-        Musikstil / sökord
+        Genre / sökord
         <input id="style-filter" type="text" value="country" placeholder="t.ex. rap, synthwave, country" />
       </label>
       <label>
-        Årtionde
+        Årtal / årtionde
         <select id="decade-select">
           <option value="">Alla år</option>
           <option value="1970-1979" selected>70-tal</option>
@@ -68,14 +86,15 @@
         </select>
       </label>
       <label>
-        Spelare (kommaseparerat)
-        <input id="players-input" type="text" value="Spelare 1, Spelare 2" style="min-width:190px;" />
-      </label>
-      <label>
         Starttid (sek)
         <input id="start-sec" type="number" value="30" min="0" max="180" style="width:95px;" />
       </label>
-      <button id="start-btn" type="button">Starta quiz</button>
+    </div>
+
+    <div class="player-names" id="player-names"></div>
+
+    <div class="row" style="margin-top:1rem;">
+      <button id="start-btn" type="button">Starta omgång</button>
     </div>
     <p class="muted" id="player-status">Initierar spelare...</p>
     <p class="error" id="setup-error"></p>
@@ -85,36 +104,44 @@
     <div id="status"></div>
     <div class="scoreboard" id="scoreboard"></div>
 
-    <div class="row" style="margin-top:1rem;">
-      <label>
-        Svårighetsgrad för gissaren
-        <select id="difficulty-select">
-          <option value="easy">Lätt (1 p – hits &amp; klassiker)</option>
-          <option value="medium" selected>Mellan (2 p – blandat)</option>
-          <option value="hard">Svår (3 p – smalare spår)</option>
-        </select>
-      </label>
-      <button id="play-btn" type="button" class="secondary">Spela låt</button>
-      <button id="pause-btn" type="button" class="secondary">Pausa</button>
-      <button id="toggle-host-btn" type="button" class="warn">Visa / dölj facit (spelledare)</button>
+    <div class="card" style="background:#171717; margin-top:1rem;">
+      <strong id="turn-heading"></strong>
+      <p class="muted" style="margin:0.35rem 0 0.75rem;">Välj svårighetsgrad 1–3 innan låten startas:</p>
+      <div class="row">
+        <button type="button" class="secondary diff-btn" data-level="1">Nivå 1 (1 p – känd hit)</button>
+        <button type="button" class="secondary diff-btn" data-level="2">Nivå 2 (2 p – blandat)</button>
+        <button type="button" class="secondary diff-btn" data-level="3">Nivå 3 (3 p – smalt spår)</button>
+        <button id="start-song-btn" type="button" disabled>Sätt på låten</button>
+      </div>
+      <p class="muted" id="turn-prep-status" style="margin-top:0.6rem;">Ingen svårighetsgrad vald ännu.</p>
     </div>
 
-    <div class="host-box" id="host-box" style="display:none;">
-      <strong>Spelledarfacit:</strong>
-      <div id="host-answer" style="margin-top:0.35rem;"></div>
+    <div id="live-controls" style="display:none; margin-top:1rem;">
+      <div class="row">
+        <button id="play-btn" type="button" class="secondary">Spela om</button>
+        <button id="pause-btn" type="button" class="secondary">Pausa</button>
+        <button id="toggle-host-btn" type="button" class="warn">Visa / dölj facit (spelledare)</button>
+        <button id="reveal-btn" type="button" class="secondary">Visa alternativ för gruppen</button>
+      </div>
+
+      <div class="host-box" id="host-box" style="display:none;">
+        <strong>Spelledarfacit:</strong>
+        <div id="host-answer" style="margin-top:0.35rem;"></div>
+      </div>
+
+      <h2 id="question-text" style="margin-top:1rem;"></h2>
+      <div class="options" id="options" style="display:none;"></div>
+      <img id="cover-img" class="cover" alt="Albumomslag" style="display:none;" />
+
+      <div class="row" style="margin-top:1rem;">
+        <button id="award-btn" type="button">Rätt svar (+poäng)</button>
+        <button id="miss-btn" type="button" class="secondary">Fel svar (0 p)</button>
+        <button id="next-btn" type="button" disabled>Nästa spelares tur</button>
+      </div>
     </div>
 
-    <h2 id="question-text" style="margin-top:1rem;"></h2>
-    <div class="options" id="options" style="display:none;"></div>
-    <img id="cover-img" class="cover" alt="Albumomslag" style="display:none;" />
-
-    <div class="row" style="margin-top:1rem;">
-      <button id="reveal-btn" type="button" class="secondary">Visa alternativ för gruppen</button>
-      <button id="award-btn" type="button">Rätt svar (+poäng)</button>
-      <button id="miss-btn" type="button" class="secondary">Fel svar (0 p)</button>
-      <button id="next-btn" type="button">Nästa fråga</button>
-    </div>
     <p id="feedback"></p>
+    <div class="banner" id="winner-banner" style="display:none;"></div>
   </div>
 
   <script src="./config.js"></script>
@@ -131,7 +158,24 @@
       "user-read-playback-state"
     ].join(" ");
 
-    const POINTS = { easy: 1, medium: 2, hard: 3 };
+    const LEVEL_POINTS = { 1: 1, 2: 2, 3: 3 };
+
+    let accessToken = null;
+    let deviceId = null;
+    let sdkPlayer = null;
+    let savedPool = [];
+    let levelCache = { 1: [], 2: [], 3: [] };
+    let usedTrackIds = new Set();
+    let recentArtists = [];
+    let players = [];
+    let turnIndex = 0;
+    let selectedLevel = null;
+    let current = null;
+    let currentOptions = [];
+    let winTarget = 15;
+    let round = 0;
+    let scoredThisRound = false;
+    let gameWon = false;
 
     function getClientId() {
       const fromConfig = (window.SPOTIFY_CONFIG?.CLIENT_ID || "").trim();
@@ -144,35 +188,15 @@
         return { id: fromInput, source: "localStorage" };
       }
       const fromStorage = (localStorage.getItem(CLIENT_ID_STORAGE_KEY) || "").trim();
-      if (fromStorage) {
-        return { id: fromStorage, source: "localStorage" };
-      }
+      if (fromStorage) return { id: fromStorage, source: "localStorage" };
       return { id: "", source: "saknas" };
     }
-
-    let accessToken = null;
-    let deviceId = null;
-    let sdkPlayer = null;
-    let pool = [];
-    let usedTrackIds = new Set();
-    let recentArtists = [];
-    let current = null;
-    let players = [];
-    let turnIndex = 0;
-    let round = 0;
-    let scoredThisRound = false;
-    const TOTAL_ROUNDS = 10;
-
-    function setSetupError(msg) { document.getElementById("setup-error").textContent = msg || ""; }
-    function setAuthError(msg) { document.getElementById("auth-error").textContent = msg || ""; }
-    function artistLabel(track) { return (track.artists || []).map(a => a.name).join(", ").trim(); }
 
     function initClientIdUi() {
       const { id, source } = getClientId();
       const fallbackEl = document.getElementById("client-id-fallback");
       const sourceEl = document.getElementById("client-id-source");
       const inputEl = document.getElementById("client-id-input");
-
       if (source === "config.js") {
         fallbackEl.style.display = "none";
         sourceEl.textContent = "Client ID laddat från config.js.";
@@ -185,13 +209,46 @@
       }
     }
 
+    function buildPlayerCountUi() {
+      const select = document.getElementById("player-count-select");
+      select.innerHTML = "";
+      for (let i = 1; i <= 10; i++) {
+        const opt = document.createElement("option");
+        opt.value = String(i);
+        opt.textContent = `${i} ${i === 1 ? "spelare" : "spelare"}`;
+        if (i === 2) opt.selected = true;
+        select.appendChild(opt);
+      }
+      renderPlayerInputs(2);
+      select.addEventListener("change", () => renderPlayerInputs(Number(select.value)));
+    }
+
+    function renderPlayerInputs(count) {
+      const container = document.getElementById("player-names");
+      const existing = Array.from(container.querySelectorAll("input")).map(i => i.value);
+      container.innerHTML = "";
+      for (let i = 0; i < count; i++) {
+        const label = document.createElement("label");
+        label.textContent = `Spelare ${i + 1}`;
+        const input = document.createElement("input");
+        input.type = "text";
+        input.value = existing[i] || `Spelare ${i + 1}`;
+        label.appendChild(input);
+        container.appendChild(label);
+      }
+    }
+
+    function setSetupError(msg) { document.getElementById("setup-error").textContent = msg || ""; }
+    function setAuthError(msg) { document.getElementById("auth-error").textContent = msg || ""; }
+    function artistLabel(track) { return (track.artists || []).map(a => a.name).join(", ").trim(); }
+
     function renderScoreboard() {
       const el = document.getElementById("scoreboard");
       el.innerHTML = "";
       players.forEach((p, idx) => {
         const span = document.createElement("span");
         span.className = "pill" + (idx === turnIndex ? " active" : "");
-        span.textContent = `${p.name}: ${p.score} p`;
+        span.textContent = `${p.name}: ${p.score} / ${winTarget} p`;
         el.appendChild(span);
       });
     }
@@ -211,9 +268,7 @@
       try {
         setAuthError("");
         const { id: clientId } = getClientId();
-        if (!clientId) {
-          throw new Error("Ange ett Spotify Client ID eller skapa config.js i repots rot.");
-        }
+        if (!clientId) throw new Error("Ange ett Spotify Client ID eller skapa config.js.");
         const { verifier, challenge } = await createPkcePair();
         sessionStorage.setItem("pkce_verifier", verifier);
         const params = new URLSearchParams({
@@ -304,26 +359,66 @@
       if (window.Spotify && !sdkPlayer) window.onSpotifyWebPlaybackSDKReady();
     }
 
-    function buildSearchQueries(styleText, decade, difficulty) {
+    function buildSearchQueries(styleText, decade, level) {
       const base = (styleText || "pop").trim();
       const yearPart = decade ? ` year:${decade}` : "";
-      const suffixes = difficulty === "easy"
+      const suffixes = level === 1
         ? ["hits", "greatest", "classics", ""]
-        : difficulty === "hard"
+        : level === 3
           ? ["acoustic", "live", "session", "b-side"]
           : ["", "classics", "hits", "acoustic"];
       return [...new Set(suffixes.map(s => `${base} ${s}${yearPart}`.trim()))];
     }
 
-    async function loadTracksFromSearch(styleText, decade, difficulty) {
-      const queries = buildSearchQueries(styleText, decade, difficulty);
+    async function loadTracksForLevel(level) {
+      const source = document.getElementById("source-select").value;
+      const styleText = document.getElementById("style-filter").value.trim();
+      const decade = document.getElementById("decade-select").value;
+
+      if (source === "saved") {
+        if (!savedPool.length) {
+          const seen = new Map();
+          for (const offset of [0, 20, 40, 60, 80]) {
+            const data = await api(`/me/tracks?limit=20&offset=${offset}`);
+            const items = data.items || [];
+            if (!items.length) break;
+            for (const item of items) {
+              const t = item.track || item.item;
+              if (t?.id && t.uri && t.name && t.artists?.length && !t.is_local) seen.set(t.id, t);
+            }
+            if (items.length < 20) break;
+          }
+          let tracks = Array.from(seen.values());
+          if (decade) {
+            const [startY, endY] = decade.split("-").map(Number);
+            tracks = tracks.filter(t => {
+              const y = Number((t.album?.release_date || "").slice(0, 4));
+              return y >= startY && y <= endY;
+            });
+          }
+          if (styleText) {
+            const needle = styleText.toLowerCase();
+            const filtered = tracks.filter(t =>
+              t.name.toLowerCase().includes(needle) ||
+              t.album?.name?.toLowerCase().includes(needle) ||
+              t.artists.some(a => a.name.toLowerCase().includes(needle))
+            );
+            if (filtered.length >= 4) tracks = filtered;
+          }
+          savedPool = tracks;
+        }
+        const copy = [...savedPool];
+        if (level === 1) copy.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
+        if (level === 3) copy.sort((a, b) => (a.popularity || 0) - (b.popularity || 0));
+        return copy;
+      }
+
+      if (levelCache[level].length >= 16) return levelCache[level];
+
+      const queries = buildSearchQueries(styleText, decade, level);
       const seen = new Map();
       for (const q of queries) {
-        const offsets = difficulty === "easy"
-          ? [0, 10, 20]
-          : difficulty === "hard"
-            ? [60, 140, 260]
-            : [0, 30, 90, 180];
+        const offsets = level === 1 ? [0, 10, 20] : level === 3 ? [60, 140, 260] : [0, 30, 90, 180];
         for (const offset of offsets) {
           try {
             const params = new URLSearchParams({ type: "track", q, limit: "10", offset: String(offset) });
@@ -337,41 +432,10 @@
         if (seen.size >= 60) break;
       }
       const list = Array.from(seen.values());
-      if (difficulty === "easy") list.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
-      if (difficulty === "hard") list.sort((a, b) => (a.popularity || 0) - (b.popularity || 0));
+      if (level === 1) list.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
+      if (level === 3) list.sort((a, b) => (a.popularity || 0) - (b.popularity || 0));
+      levelCache[level] = list;
       return list;
-    }
-
-    async function loadSavedTracks(styleText, decade) {
-      const seen = new Map();
-      for (const offset of [0, 20, 40, 60, 80]) {
-        const data = await api(`/me/tracks?limit=20&offset=${offset}`);
-        const items = data.items || [];
-        if (!items.length) break;
-        for (const item of items) {
-          const t = item.track || item.item;
-          if (t?.id && t.uri && t.name && t.artists?.length && !t.is_local) seen.set(t.id, t);
-        }
-        if (items.length < 20) break;
-      }
-      let tracks = Array.from(seen.values());
-      if (decade) {
-        const [startY, endY] = decade.split("-").map(Number);
-        tracks = tracks.filter(t => {
-          const y = Number((t.album?.release_date || "").slice(0, 4));
-          return y >= startY && y <= endY;
-        });
-      }
-      if (styleText) {
-        const needle = styleText.toLowerCase();
-        const filtered = tracks.filter(t =>
-          t.name.toLowerCase().includes(needle) ||
-          t.album?.name?.toLowerCase().includes(needle) ||
-          t.artists.some(a => a.name.toLowerCase().includes(needle))
-        );
-        if (filtered.length >= 4) tracks = filtered;
-      }
-      return tracks;
     }
 
     function shuffle(arr) {
@@ -387,8 +451,8 @@
       const cooldown = new Set(recentArtists);
       const unused = tracks.filter(t => !usedTrackIds.has(t.id));
       const candidatePool = unused.length ? unused : tracks;
-      const topSlice = candidatePool.slice(0, Math.max(8, Math.ceil(candidatePool.length * 0.6)));
-      const correct = shuffle(topSlice)[0];
+      const slice = candidatePool.slice(0, Math.max(8, Math.ceil(candidatePool.length * 0.6)));
+      const correct = shuffle(slice)[0];
 
       const usedLabels = new Set([artistLabel(correct).toLowerCase()]);
       const distractors = [];
@@ -403,68 +467,88 @@
       return { correct, options: shuffle([correct, ...distractors]) };
     }
 
-    function updateHostAnswer() {
-      if (!current) return;
-      const year = (current.album?.release_date || "").slice(0, 4);
-      document.getElementById("host-answer").textContent =
-        `${artistLabel(current)} – "${current.name}"${year ? ` (${year})` : ""}`;
-    }
-
-    async function renderQuestion() {
-      await pauseTrack();
-      round++;
+    function prepareTurnUi() {
+      const activePlayer = players[turnIndex];
+      selectedLevel = null;
+      current = null;
+      currentOptions = [];
       scoredThisRound = false;
-      turnIndex = (round - 1) % players.length;
-      renderScoreboard();
-
-      if (round > TOTAL_ROUNDS || pool.length < 2) {
-        const winner = [...players].sort((a, b) => b.score - a.score)[0];
-        document.getElementById("question-text").textContent =
-          `Klart! Vinnare: ${winner.name} (${winner.score} p).`;
-        document.getElementById("options").style.display = "none";
-        document.getElementById("reveal-btn").style.display = "none";
-        document.getElementById("award-btn").style.display = "none";
-        document.getElementById("miss-btn").style.display = "none";
-        document.getElementById("next-btn").style.display = "none";
-        return;
-      }
-
-      const diff = document.getElementById("difficulty-select").value;
-      const { correct, options } = buildQuestionChoices(pool);
-      current = correct;
-      usedTrackIds.add(correct.id);
-      recentArtists = [...recentArtists, ...options.map(t => artistLabel(t).toLowerCase())].slice(-18);
 
       document.getElementById("status").textContent =
-        `Fråga ${round} / ${TOTAL_ROUNDS} · Tur: ${players[turnIndex].name} · Nivå: ${diff} (${POINTS[diff]} p)`;
-      document.getElementById("question-text").textContent = "Lyssna och gissa artisten!";
-      document.getElementById("feedback").textContent = "";
+        `Omgång ${round} · Vinstgräns: ${winTarget} p`;
+      document.getElementById("turn-heading").textContent =
+        `Spelarens tur: ${activePlayer.name}`;
+      document.getElementById("turn-prep-status").textContent =
+        "Ingen svårighetsgrad vald ännu.";
+      document.getElementById("start-song-btn").disabled = true;
+      document.getElementById("live-controls").style.display = "none";
+      document.getElementById("host-box").style.display = "none";
       document.getElementById("options").style.display = "none";
       document.getElementById("cover-img").style.display = "none";
-      document.getElementById("cover-img").src = current.album?.images?.[0]?.url || "";
-      updateHostAnswer();
+      document.getElementById("feedback").textContent = "";
+      document.getElementById("next-btn").disabled = true;
 
-      const optsEl = document.getElementById("options");
-      optsEl.innerHTML = "";
-      options.forEach(track => {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "option";
-        btn.textContent = artistLabel(track);
-        btn.onclick = () => {
-          const isCorrect = artistLabel(track).toLowerCase() === artistLabel(current).toLowerCase();
-          document.getElementById("feedback").textContent = isCorrect
-            ? `Rätt! "${current.name}" (${artistLabel(current)}).`
-            : `Fel – rätt svar är ${artistLabel(current)} ("${current.name}").`;
-          document.getElementById("cover-img").style.display = "block";
-        };
-        optsEl.appendChild(btn);
+      document.querySelectorAll(".diff-btn").forEach(btn => {
+        btn.classList.remove("active-level");
+        btn.disabled = gameWon;
       });
-
-      try { await playTrack(current); } catch (err) {
-        document.getElementById("feedback").textContent = "Kunde inte autostartas: " + err.message;
-      }
+      renderScoreboard();
     }
+
+    document.querySelectorAll(".diff-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        if (gameWon) return;
+        selectedLevel = Number(btn.dataset.level);
+        document.querySelectorAll(".diff-btn").forEach(b => b.classList.remove("active-level"));
+        btn.classList.add("active-level");
+        document.getElementById("turn-prep-status").textContent =
+          `Vald svårighetsgrad: Nivå ${selectedLevel} (${LEVEL_POINTS[selectedLevel]} p). Redo för spelledaren att sätta på låten.`;
+        document.getElementById("start-song-btn").disabled = false;
+      });
+    });
+
+    document.getElementById("start-song-btn").addEventListener("click", async () => {
+      if (!selectedLevel || gameWon) return;
+      const btn = document.getElementById("start-song-btn");
+      btn.disabled = true;
+      try {
+        await pauseTrack();
+        const tracks = await loadTracksForLevel(selectedLevel);
+        if (tracks.length < 4) throw new Error(`Hittade bara ${tracks.length} låtar för nivå ${selectedLevel}.`);
+
+        const { correct, options } = buildQuestionChoices(tracks);
+        current = correct;
+        currentOptions = options;
+        usedTrackIds.add(correct.id);
+        recentArtists = [...recentArtists, ...options.map(t => artistLabel(t).toLowerCase())].slice(-18);
+
+        const year = (current.album?.release_date || "").slice(0, 4);
+        document.getElementById("host-answer").textContent =
+          `${artistLabel(current)} – "${current.name}"${year ? ` (${year})` : ""}`;
+        document.getElementById("question-text").textContent =
+          `${players[turnIndex].name} gissar på nivå ${selectedLevel} (${LEVEL_POINTS[selectedLevel]} p) – lyssna!`;
+        document.getElementById("cover-img").src = current.album?.images?.[0]?.url || "";
+
+        const optsEl = document.getElementById("options");
+        optsEl.innerHTML = "";
+        currentOptions.forEach(track => {
+          const item = document.createElement("div");
+          item.className = "option";
+          item.textContent = artistLabel(track);
+          optsEl.appendChild(item);
+        });
+
+        document.getElementById("live-controls").style.display = "block";
+        document.getElementById("award-btn").disabled = false;
+        document.getElementById("miss-btn").disabled = false;
+        document.getElementById("feedback").textContent = "";
+
+        await playTrack(current);
+      } catch (err) {
+        document.getElementById("feedback").textContent = "Kunde inte starta låten: " + err.message;
+        btn.disabled = false;
+      }
+    });
 
     document.getElementById("toggle-host-btn").addEventListener("click", () => {
       const box = document.getElementById("host-box");
@@ -475,24 +559,41 @@
       document.getElementById("options").style.display = "grid";
     });
 
-    document.getElementById("award-btn").addEventListener("click", () => {
-      if (scoredThisRound || !current) return;
-      const diff = document.getElementById("difficulty-select").value;
-      const pts = POINTS[diff] || 1;
-      players[turnIndex].score += pts;
+    function finishScoring(awarded) {
+      if (scoredThisRound || !current || !selectedLevel) return;
       scoredThisRound = true;
-      renderScoreboard();
+      document.getElementById("award-btn").disabled = true;
+      document.getElementById("miss-btn").disabled = true;
+      document.getElementById("next-btn").disabled = false;
       document.getElementById("cover-img").style.display = "block";
-      document.getElementById("feedback").textContent =
-        `+${pts} p till ${players[turnIndex].name}! Rätt svar: ${artistLabel(current)} – "${current.name}".`;
-    });
+      document.getElementById("options").style.display = "grid";
 
-    document.getElementById("miss-btn").addEventListener("click", () => {
-      if (scoredThisRound || !current) return;
-      scoredThisRound = true;
-      document.getElementById("cover-img").style.display = "block";
-      document.getElementById("feedback").textContent =
-        `0 p. Rätt svar: ${artistLabel(current)} – "${current.name}".`;
+      const p = players[turnIndex];
+      const pts = awarded ? LEVEL_POINTS[selectedLevel] : 0;
+      p.score += pts;
+      renderScoreboard();
+
+      document.getElementById("feedback").textContent = awarded
+        ? `+${pts} p till ${p.name}! Rätt svar: ${artistLabel(current)} – "${current.name}".`
+        : `0 p. Rätt svar: ${artistLabel(current)} – "${current.name}".`;
+
+      if (p.score >= winTarget) {
+        gameWon = true;
+        document.getElementById("next-btn").disabled = true;
+        const banner = document.getElementById("winner-banner");
+        banner.style.display = "block";
+        banner.innerHTML = `<strong>Vinst!</strong> ${p.name} nådde ${p.score} poäng (mål: ${winTarget} p).`;
+      }
+    }
+
+    document.getElementById("award-btn").addEventListener("click", () => finishScoring(true));
+    document.getElementById("miss-btn").addEventListener("click", () => finishScoring(false));
+
+    document.getElementById("next-btn").addEventListener("click", async () => {
+      await pauseTrack();
+      turnIndex = (turnIndex + 1) % players.length;
+      round++;
+      prepareTurnUi();
     });
 
     document.getElementById("play-btn").addEventListener("click", async () => {
@@ -502,40 +603,30 @@
     });
 
     document.getElementById("pause-btn").addEventListener("click", pauseTrack);
-    document.getElementById("next-btn").addEventListener("click", renderQuestion);
 
-    document.getElementById("start-btn").addEventListener("click", async () => {
-      const btn = document.getElementById("start-btn");
+    document.getElementById("start-btn").addEventListener("click", () => {
       setSetupError("");
-      btn.disabled = true;
-      try {
-        const names = document.getElementById("players-input").value
-          .split(",").map(s => s.trim()).filter(Boolean);
-        players = (names.length ? names : ["Spelare 1"]).map(name => ({ name, score: 0 }));
+      const nameInputs = Array.from(document.querySelectorAll("#player-names input"));
+      players = nameInputs.map((inp, i) => ({
+        name: inp.value.trim() || `Spelare ${i + 1}`,
+        score: 0
+      }));
+      winTarget = Number(document.getElementById("win-target-select").value) || 15;
+      savedPool = [];
+      levelCache = { 1: [], 2: [], 3: [] };
+      usedTrackIds = new Set();
+      recentArtists = [];
+      turnIndex = 0;
+      round = 1;
+      gameWon = false;
 
-        const source = document.getElementById("source-select").value;
-        const styleText = document.getElementById("style-filter").value.trim();
-        const decade = document.getElementById("decade-select").value;
-        const difficulty = document.getElementById("difficulty-select").value;
-
-        pool = source === "saved"
-          ? await loadSavedTracks(styleText, decade)
-          : await loadTracksFromSearch(styleText, decade, difficulty);
-
-        if (pool.length < 4) throw new Error(`Hittade bara ${pool.length} låtar (behöver minst 4).`);
-        usedTrackIds = new Set();
-        recentArtists = [];
-        round = 0;
-        document.getElementById("quiz-card").style.display = "block";
-        await renderQuestion();
-      } catch (err) {
-        setSetupError(err.message);
-      } finally {
-        btn.disabled = false;
-      }
+      document.getElementById("winner-banner").style.display = "none";
+      document.getElementById("quiz-card").style.display = "block";
+      prepareTurnUi();
     });
 
     (async () => {
+      buildPlayerCountUi();
       initClientIdUi();
       const params = new URLSearchParams(window.location.search);
       if (params.get("error")) return setAuthError("Spotify nekade inloggning: " + params.get("error"));
